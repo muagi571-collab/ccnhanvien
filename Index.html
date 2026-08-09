@@ -344,8 +344,12 @@ input[type=number]{-moz-appearance:textfield}
     </div>
   </div>
   <div class="week-tabs">
+    <button class="week-tab active" id="tab-hientai" onclick="switchWeekTab('hientai')">Chưa chốt</button>
+    <button class="week-tab" id="tab-lichsu" onclick="switchWeekTab('lichsu')">Đã chốt / Lịch sử</button>
+  </div>
+  <div class="week-tabs">
     <button onclick="xuatPDFBangLuong()" style="flex:1;white-space:nowrap;padding:9px 10px;font-size:12px;font-weight:700;border-radius:10px;cursor:pointer;border:1.5px solid rgba(76,175,130,.4);background:rgba(76,175,130,.1);color:var(--green);font-family:inherit">📄 PDF</button>
-    <button onclick="xoaToanBoTheoTab('active')" style="flex:1;white-space:nowrap;padding:9px 10px;font-size:12px;font-weight:700;border-radius:10px;cursor:pointer;border:1.5px solid rgba(224,92,92,.45);background:rgba(224,92,92,.12);color:var(--red);font-family:inherit">🗑 Xoá hết</button>
+    <button onclick="xoaToanBoTheoTab(currentWeekTab==='hientai'?'active':'chot')" style="flex:1;white-space:nowrap;padding:9px 10px;font-size:12px;font-weight:700;border-radius:10px;cursor:pointer;border:1.5px solid rgba(224,92,92,.45);background:rgba(224,92,92,.12);color:var(--red);font-family:inherit">🗑 Xoá hết</button>
   </div>
   <div class="search-wrap">
     <svg class="search-icon" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"/></svg>
@@ -1276,13 +1280,14 @@ function renderGroupChot(container, grp, weekKey){
 }
 
 function switchWeekTab(tab){
-  currentWeekTab='hientai'; filterWeekKey=null;
-  document.getElementById('tab-hientai')?.classList.add('active');
+  currentWeekTab = tab; filterWeekKey=null;
+  switchWeekTabUI();
   refreshLuong();
 }
 
 function switchWeekTabUI(){
-  document.getElementById('tab-hientai')?.classList.add('active');
+  document.getElementById('tab-hientai')?.classList.toggle('active', currentWeekTab==='hientai');
+  document.getElementById('tab-lichsu')?.classList.toggle('active', currentWeekTab==='lichsu');
 }
 
 
@@ -1503,7 +1508,8 @@ function luongRenderChot(container,grp,weekKey){
 }
 
 function switchWeekTabUI(){
-  document.getElementById('tab-hientai')?.classList.add('active');
+  document.getElementById('tab-hientai')?.classList.toggle('active', currentWeekTab==='hientai');
+  document.getElementById('tab-lichsu')?.classList.toggle('active', currentWeekTab==='lichsu');
 }
 
 
