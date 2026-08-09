@@ -344,12 +344,8 @@ input[type=number]{-moz-appearance:textfield}
     </div>
   </div>
   <div class="week-tabs">
-    <button class="week-tab active" id="tab-hientai" onclick="switchWeekTab('hientai')">Chưa chốt</button>
-    <button class="week-tab" id="tab-lichsu" onclick="switchWeekTab('lichsu')">Đã chốt / Lịch sử</button>
-  </div>
-  <div class="week-tabs">
     <button onclick="xuatPDFBangLuong()" style="flex:1;white-space:nowrap;padding:9px 10px;font-size:12px;font-weight:700;border-radius:10px;cursor:pointer;border:1.5px solid rgba(76,175,130,.4);background:rgba(76,175,130,.1);color:var(--green);font-family:inherit">📄 PDF</button>
-    <button onclick="xoaToanBoTheoTab(currentWeekTab==='hientai'?'active':'chot')" style="flex:1;white-space:nowrap;padding:9px 10px;font-size:12px;font-weight:700;border-radius:10px;cursor:pointer;border:1.5px solid rgba(224,92,92,.45);background:rgba(224,92,92,.12);color:var(--red);font-family:inherit">🗑 Xoá hết</button>
+    <button onclick="xoaToanBoTheoTab('active')" style="flex:1;white-space:nowrap;padding:9px 10px;font-size:12px;font-weight:700;border-radius:10px;cursor:pointer;border:1.5px solid rgba(224,92,92,.45);background:rgba(224,92,92,.12);color:var(--red);font-family:inherit">🗑 Xoá hết</button>
   </div>
   <div class="search-wrap">
     <svg class="search-icon" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"/></svg>
@@ -1054,8 +1050,8 @@ async function refreshLuong(){
   // ── Header tổng ──
   const hdrEl = document.getElementById('luong-total-header');
   const hdrLabel = document.getElementById('luong-hdr-label');
-  const activeAll = logsWithKey.filter(l => l.status === 'active');
-  const chotAll = logsWithKey.filter(l => l.status === 'chot');
+  // Gộp chung tất cả ca (kể cả ca đã từng "chốt" trước đây) vào 1 danh sách để lọc/tìm không bị ẩn dòng nào
+  const activeAll = logsWithKey;
 
   // ── Lọc theo search ── (khớp cả tên hiện tại trong Danh Mục lẫn tên đã lưu lúc chấm công, không lệch dấu/hoa-thường)
   const nvNameById = {};
@@ -1069,65 +1065,23 @@ async function refreshLuong(){
     });
   };
 
-  if(currentWeekTab === 'hientai'){
-    // Tab HIỆN TẠI: tất cả ca chưa chốt, gộp phẳng theo nhân viên (không chia tuần)
-    const activeLogs = filterQ(activeAll);
+  // Gộp phẳng theo nhân viên — hiện tất cả ca (không phân biệt đã/chưa chốt), không chia tuần
+  const activeLogs = filterQ(activeAll);
 
-    const displayTotal = activeLogs.reduce((a,b) => a+b.money, 0);
-    if(hdrEl){ hdrEl.textContent = fmtMoney(displayTotal); hdrEl.style.color = 'var(--money)'; }
-    if(hdrLabel) hdrLabel.textContent = 'TỔNG LƯƠNG';
-    document.getElementById('luong-week-label').textContent = 'Tất cả ca làm';
+  const displayTotal = activeLogs.reduce((a,b) => a+b.money, 0);
+  if(hdrEl){ hdrEl.textContent = fmtMoney(displayTotal); hdrEl.style.color = 'var(--money)'; }
+  if(hdrLabel) hdrLabel.textContent = 'TỔNG LƯƠNG';
+  document.getElementById('luong-week-label').textContent = 'Tất cả ca làm';
 
-    if(!activeLogs.length){
-      el.innerHTML = `<div class="empty-state"><p>${q?'Không tìm thấy':'Chưa có ca làm nào'}</p></div>`;
-      return;
-    }
-
-    // Gộp phẳng theo nhân viên — người có tổng lương cao lên trên
-    groupNV(activeLogs)
-      .sort((a,b) => b.logs.reduce((s,l)=>s+l.money,0) - a.logs.reduce((s,l)=>s+l.money,0))
-      .forEach(g => renderGroupUnchot(el, g));
-
-  } else {
-    // Tab LỊCH SỬ: tất cả log đã chốt
-    const chotLogs = filterQ(chotAll);
-    const weekKeys = [...new Set(chotLogs.map(l => l._wk))].sort().reverse();
-    const displayTotal = filterWeekKey
-      ? chotLogs.filter(l => l._wk === filterWeekKey).reduce((a,b) => a+b.money, 0)
-      : chotLogs.reduce((a,b) => a+b.money, 0);
-    if(hdrEl){ hdrEl.textContent = fmtMoney(displayTotal); hdrEl.style.color = 'var(--green)'; }
-    if(hdrLabel) hdrLabel.textContent = filterWeekKey ? getISOWeekLabel(filterWeekKey) : 'ĐÃ CHỐT';
-
-    document.getElementById('luong-week-label').textContent = filterWeekKey
-      ? (() => { const {start:ws,end:we}=getWeekRange(filterWeekKey); return `${getISOWeekLabel(filterWeekKey)} (${fmtDate(ws)}–${fmtDate(we)})`; })()
-      : 'Lịch sử đã chốt';
-
-    if(!chotLogs.length){
-      el.innerHTML = `<div class="empty-state"><p>${q?'Không tìm thấy':'Chưa có tuần nào chốt lương'}</p></div>`;
-      return;
-    }
-
-    // Dropdown lọc tuần
-    renderWeekDropdown(el, weekKeys);
-
-    const showLogs = filterWeekKey ? chotLogs.filter(l => l._wk === filterWeekKey) : chotLogs;
-    if(!showLogs.length){
-      const emp=document.createElement('div');emp.className='empty-state';
-      emp.innerHTML='<p>Không có dữ liệu tuần này</p>';el.appendChild(emp);return;
-    }
-
-    const byW = {};
-    showLogs.forEach(l => { if(!byW[l._wk]) byW[l._wk]=[]; byW[l._wk].push(l); });
-    Object.keys(byW).sort().reverse().forEach(wk => {
-      const {start:ws,end:we} = getWeekRange(wk);
-      const wkTotal = byW[wk].reduce((a,b)=>a+b.money,0);
-      const lbl = document.createElement('div'); lbl.className='wk-label';
-      lbl.style.cssText = 'display:flex;justify-content:space-between;align-items:center;color:var(--green);border-left:3px solid var(--green);padding-left:10px;margin:8px 12px 4px;font-size:12px;font-weight:700;';
-      lbl.innerHTML = `<span>${getISOWeekLabel(wk)} (${fmtDate(ws)}–${fmtDate(we)}) ✅</span><span style="color:var(--green);font-size:13px;font-weight:800">${fmtMoney(wkTotal)}</span>`;
-      el.appendChild(lbl);
-      groupNV(byW[wk]).forEach(g => renderGroupChot(el, g, wk));
-    });
+  if(!activeLogs.length){
+    el.innerHTML = `<div class="empty-state"><p>${q?'Không tìm thấy':'Chưa có ca làm nào'}</p></div>`;
+    return;
   }
+
+  // Người có tổng lương cao lên trên
+  groupNV(activeLogs)
+    .sort((a,b) => b.logs.reduce((s,l)=>s+l.money,0) - a.logs.reduce((s,l)=>s+l.money,0))
+    .forEach(g => renderGroupUnchot(el, g));
 }
 
 let filterWeekKey = null;
@@ -1762,20 +1716,11 @@ td{padding:5px 8px;border-bottom:1px solid #eee}
   setTimeout(()=>URL.revokeObjectURL(url),60000);
 }
 
-// Nút 📄 PDF: xuất theo tab đang xem
+// Nút 📄 PDF: xuất toàn bộ ca hiện có
 async function xuatPDFBangLuong(){
   const win=window.open('','_blank');
   const allLogs=await dbAll('logs');
-  if(currentWeekTab==='hientai'){
-    _buildLuongPDF(allLogs.filter(l=>l.status==='active'),'Bảng Lương – Hiện Tại',false,win);
-  }else{
-    const chot=allLogs.filter(l=>l.status==='chot').map(l=>{
-      const d=new Date(l.date+'T00:00:00');let wk=l.weekKey;
-      if(d.getDay()===1&&l.inTime<'08:00'){const p=new Date(d);p.setDate(d.getDate()-1);wk=getWeekKey(`${p.getFullYear()}-${String(p.getMonth()+1).padStart(2,'0')}-${String(p.getDate()).padStart(2,'0')}`);}
-      return{...l,_wk:wk};
-    });
-    _buildLuongPDF(chot,'Bảng Lương – Lịch Sử Đã Chốt',true,win);
-  }
+  _buildLuongPDF(allLogs,'Bảng Lương',false,win);
 }
 
 // Nút 📦 Tất cả: xuất TOÀN BỘ dữ liệu (mọi nhân viên, cả chưa chốt lẫn đã chốt)
