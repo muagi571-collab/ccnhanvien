@@ -777,7 +777,8 @@ async function refreshCC(){
   if(!allNVs.length){
     g.innerHTML=`<div style="color:var(--text3);font-size:12px;grid-column:1/-1">Vào Danh Mục → thêm nhân viên</div>`;
   } else {
-    g.innerHTML=allNVs.map(nv=>{
+    const nvSorted=[...allNVs].sort((a,b)=>(a.ten||'').localeCompare(b.ten||'','vi',{numeric:true}));
+    g.innerHTML=nvSorted.map(nv=>{
       const busy=busyIds.has(nv.id),sel=selNvIds.has(nv.id);
       return `<button class="sel-item${sel?' sel':''}${busy?' busy-nv':''}" data-nvid="${nv.id}"${busy?' disabled':''}>
         <span class="sel-check"><svg width="8" height="8" fill="none" stroke="#0f1923" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="3.5" d="M5 13l4 4L19 7"/></svg></span>
