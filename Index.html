@@ -639,6 +639,12 @@ let currentWeekTab='hientai',chotNvId=null,chotWeekKey=null;
 let liveTimer=null,drumTarget=null;
 // Lưu các log đã xác nhận (tích ô) — persist qua localStorage
 let confirmedLogIds=new Set(JSON.parse(localStorage.getItem('confirmed_logs')||'[]'));
+// Tombstone: các log đã xoá vĩnh viễn — persist + đồng bộ lên cloud để không bao giờ "hồi sinh"
+let deletedLogIds=new Set(JSON.parse(localStorage.getItem('deleted_logs')||'[]'));
+function markLogsDeleted(ids){
+  ids.forEach(id=>deletedLogIds.add(String(id)));
+  localStorage.setItem('deleted_logs',JSON.stringify([...deletedLogIds]));
+}
 
 // ═══ CLOCK ═══
 function updateClock(){
@@ -777,7 +783,8 @@ async function refreshCC(){
   if(!allNVs.length){
     g.innerHTML=`<div style="color:var(--text3);font-size:12px;grid-column:1/-1">Vào Danh Mục → thêm nhân viên</div>`;
   } else {
-    g.innerHTML=allNVs.map(nv=>{
+    const nvSorted=[...allNVs].sort((a,b)=>(a.ten||'').localeCompare(b.ten||'','vi',{numeric:true}));
+    g.innerHTML=nvSorted.map(nv=>{
       const busy=busyIds.has(nv.id),sel=selNvIds.has(nv.id);
       return `<button class="sel-item${sel?' sel':''}${busy?' busy-nv':''}" data-nvid="${nv.id}"${busy?' disabled':''}>
         <span class="sel-check"><svg width="8" height="8" fill="none" stroke="#0f1923" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="3.5" d="M5 13l4 4L19 7"/></svg></span>
@@ -1050,8 +1057,8 @@ async function refreshLuong(){
   // ── Header tổng ──
   const hdrEl = document.getElementById('luong-total-header');
   const hdrLabel = document.getElementById('luong-hdr-label');
-  // Gộp chung tất cả ca (kể cả ca đã từng "chốt" trước đây) vào 1 danh sách để lọc/tìm không bị ẩn dòng nào
-  const activeAll = logsWithKey;
+  const activeAll = logsWithKey.filter(l => l.status === 'active');
+  const chotAll = logsWithKey.filter(l => l.status === 'chot');
 
   // ── Lọc theo search ── (khớp cả tên hiện tại trong Danh Mục lẫn tên đã lưu lúc chấm công, không lệch dấu/hoa-thường)
   const nvNameById = {};
@@ -1065,23 +1072,65 @@ async function refreshLuong(){
     });
   };
 
-  // Gộp phẳng theo nhân viên — hiện tất cả ca (không phân biệt đã/chưa chốt), không chia tuần
-  const activeLogs = filterQ(activeAll);
+  if(currentWeekTab === 'hientai'){
+    // Tab HIỆN TẠI: tất cả ca chưa chốt, gộp phẳng theo nhân viên (không chia tuần)
+    const activeLogs = filterQ(activeAll);
 
-  const displayTotal = activeLogs.reduce((a,b) => a+b.money, 0);
-  if(hdrEl){ hdrEl.textContent = fmtMoney(displayTotal); hdrEl.style.color = 'var(--money)'; }
-  if(hdrLabel) hdrLabel.textContent = 'TỔNG LƯƠNG';
-  document.getElementById('luong-week-label').textContent = 'Tất cả ca làm';
+    const displayTotal = activeLogs.reduce((a,b) => a+b.money, 0);
+    if(hdrEl){ hdrEl.textContent = fmtMoney(displayTotal); hdrEl.style.color = 'var(--money)'; }
+    if(hdrLabel) hdrLabel.textContent = 'TỔNG LƯƠNG';
+    document.getElementById('luong-week-label').textContent = 'Tất cả ca làm';
 
-  if(!activeLogs.length){
-    el.innerHTML = `<div class="empty-state"><p>${q?'Không tìm thấy':'Chưa có ca làm nào'}</p></div>`;
-    return;
+    if(!activeLogs.length){
+      el.innerHTML = `<div class="empty-state"><p>${q?'Không tìm thấy':'Chưa có ca làm nào'}</p></div>`;
+      return;
+    }
+
+    // Gộp phẳng theo nhân viên — người có tổng lương cao lên trên
+    groupNV(activeLogs)
+      .sort((a,b) => b.logs.reduce((s,l)=>s+l.money,0) - a.logs.reduce((s,l)=>s+l.money,0))
+      .forEach(g => renderGroupUnchot(el, g));
+
+  } else {
+    // Tab LỊCH SỬ: tất cả log đã chốt
+    const chotLogs = filterQ(chotAll);
+    const weekKeys = [...new Set(chotLogs.map(l => l._wk))].sort().reverse();
+    const displayTotal = filterWeekKey
+      ? chotLogs.filter(l => l._wk === filterWeekKey).reduce((a,b) => a+b.money, 0)
+      : chotLogs.reduce((a,b) => a+b.money, 0);
+    if(hdrEl){ hdrEl.textContent = fmtMoney(displayTotal); hdrEl.style.color = 'var(--green)'; }
+    if(hdrLabel) hdrLabel.textContent = filterWeekKey ? getISOWeekLabel(filterWeekKey) : 'ĐÃ CHỐT';
+
+    document.getElementById('luong-week-label').textContent = filterWeekKey
+      ? (() => { const {start:ws,end:we}=getWeekRange(filterWeekKey); return `${getISOWeekLabel(filterWeekKey)} (${fmtDate(ws)}–${fmtDate(we)})`; })()
+      : 'Lịch sử đã chốt';
+
+    if(!chotLogs.length){
+      el.innerHTML = `<div class="empty-state"><p>${q?'Không tìm thấy':'Chưa có tuần nào chốt lương'}</p></div>`;
+      return;
+    }
+
+    // Dropdown lọc tuần
+    renderWeekDropdown(el, weekKeys);
+
+    const showLogs = filterWeekKey ? chotLogs.filter(l => l._wk === filterWeekKey) : chotLogs;
+    if(!showLogs.length){
+      const emp=document.createElement('div');emp.className='empty-state';
+      emp.innerHTML='<p>Không có dữ liệu tuần này</p>';el.appendChild(emp);return;
+    }
+
+    const byW = {};
+    showLogs.forEach(l => { if(!byW[l._wk]) byW[l._wk]=[]; byW[l._wk].push(l); });
+    Object.keys(byW).sort().reverse().forEach(wk => {
+      const {start:ws,end:we} = getWeekRange(wk);
+      const wkTotal = byW[wk].reduce((a,b)=>a+b.money,0);
+      const lbl = document.createElement('div'); lbl.className='wk-label';
+      lbl.style.cssText = 'display:flex;justify-content:space-between;align-items:center;color:var(--green);border-left:3px solid var(--green);padding-left:10px;margin:8px 12px 4px;font-size:12px;font-weight:700;';
+      lbl.innerHTML = `<span>${getISOWeekLabel(wk)} (${fmtDate(ws)}–${fmtDate(we)}) ✅</span><span style="color:var(--green);font-size:13px;font-weight:800">${fmtMoney(wkTotal)}</span>`;
+      el.appendChild(lbl);
+      groupNV(byW[wk]).forEach(g => renderGroupChot(el, g, wk));
+    });
   }
-
-  // Người có tổng lương cao lên trên
-  groupNV(activeLogs)
-    .sort((a,b) => b.logs.reduce((s,l)=>s+l.money,0) - a.logs.reduce((s,l)=>s+l.money,0))
-    .forEach(g => renderGroupUnchot(el, g));
 }
 
 let filterWeekKey = null;
@@ -1111,6 +1160,7 @@ async function xoaToanBoTheoTab(status){
   if(!confirm('Xác nhận lần cuối — bạn chắc chắn muốn xoá?'))return;
   for(const l of toDelete){await dbDel('logs',l.id);confirmedLogIds.delete(l.id);}
   localStorage.setItem('confirmed_logs',JSON.stringify([...confirmedLogIds]));
+  markLogsDeleted(toDelete.map(l=>l.id));
   await autoSync();
   toast('🗑️ Đã xoá '+toDelete.length+' ca');
   filterWeekKey=null;
@@ -1234,14 +1284,13 @@ function renderGroupChot(container, grp, weekKey){
 }
 
 function switchWeekTab(tab){
-  currentWeekTab = tab; filterWeekKey=null;
-  switchWeekTabUI();
+  currentWeekTab='hientai'; filterWeekKey=null;
+  document.getElementById('tab-hientai')?.classList.add('active');
   refreshLuong();
 }
 
 function switchWeekTabUI(){
-  document.getElementById('tab-hientai')?.classList.toggle('active', currentWeekTab==='hientai');
-  document.getElementById('tab-lichsu')?.classList.toggle('active', currentWeekTab==='lichsu');
+  document.getElementById('tab-hientai')?.classList.add('active');
 }
 
 
@@ -1462,8 +1511,7 @@ function luongRenderChot(container,grp,weekKey){
 }
 
 function switchWeekTabUI(){
-  document.getElementById('tab-hientai')?.classList.toggle('active', currentWeekTab==='hientai');
-  document.getElementById('tab-lichsu')?.classList.toggle('active', currentWeekTab==='lichsu');
+  document.getElementById('tab-hientai')?.classList.add('active');
 }
 
 
@@ -1644,6 +1692,7 @@ async function deleteLog(id){
   await dbDel('logs',String(id));
   confirmedLogIds.delete(id);
   localStorage.setItem('confirmed_logs',JSON.stringify([...confirmedLogIds]));
+  markLogsDeleted([id]);
   await autoSync();
   toast('🗑️ Đã xoá');refreshLuong();
 }
@@ -1653,6 +1702,7 @@ async function deleteAllLogsOfNV(nvId,ten){
   const toDelete=allLogs.filter(l=>l.nvId===nvId);
   for(const l of toDelete){await dbDel('logs',l.id);confirmedLogIds.delete(l.id);}
   localStorage.setItem('confirmed_logs',JSON.stringify([...confirmedLogIds]));
+  markLogsDeleted(toDelete.map(l=>l.id));
   await autoSync();
   toast('🗑️ Đã xoá '+toDelete.length+' ca của '+ten);
   refreshLuong();
@@ -1716,11 +1766,20 @@ td{padding:5px 8px;border-bottom:1px solid #eee}
   setTimeout(()=>URL.revokeObjectURL(url),60000);
 }
 
-// Nút 📄 PDF: xuất toàn bộ ca hiện có
+// Nút 📄 PDF: xuất theo tab đang xem
 async function xuatPDFBangLuong(){
   const win=window.open('','_blank');
   const allLogs=await dbAll('logs');
-  _buildLuongPDF(allLogs,'Bảng Lương',false,win);
+  if(currentWeekTab==='hientai'){
+    _buildLuongPDF(allLogs.filter(l=>l.status==='active'),'Bảng Lương – Hiện Tại',false,win);
+  }else{
+    const chot=allLogs.filter(l=>l.status==='chot').map(l=>{
+      const d=new Date(l.date+'T00:00:00');let wk=l.weekKey;
+      if(d.getDay()===1&&l.inTime<'08:00'){const p=new Date(d);p.setDate(d.getDate()-1);wk=getWeekKey(`${p.getFullYear()}-${String(p.getMonth()+1).padStart(2,'0')}-${String(p.getDate()).padStart(2,'0')}`);}
+      return{...l,_wk:wk};
+    });
+    _buildLuongPDF(chot,'Bảng Lương – Lịch Sử Đã Chốt',true,win);
+  }
 }
 
 // Nút 📦 Tất cả: xuất TOÀN BỘ dữ liệu (mọi nhân viên, cả chưa chốt lẫn đã chốt)
@@ -2059,7 +2118,8 @@ async function pushToCloud(){
     await sbSet({
       nhanvien:toObj(nvs),phong:toObj(phong),
       logs:toObj(logs),sessions:toObj(sessions),
-      xepca_state:toObj(xcArr),ts
+      xepca_state:toObj(xcArr),ts,
+      deletedLogs:[...deletedLogIds]
     });
     lastTs=ts;
     setSyncStatus('ok');
@@ -2083,7 +2143,8 @@ async function autoSync(){
     await sbSet({
       nhanvien:toObj(nvs),phong:toObj(phong),
       logs:toObj(logs),sessions:toObj(sessions),
-      xepca_state:toObj(xcArr),ts
+      xepca_state:toObj(xcArr),ts,
+      deletedLogs:[...deletedLogIds]
     });
     lastTs=ts;
     setSyncStatus('ok');
@@ -2140,11 +2201,18 @@ async function pullAndApply(force=false){
     {const loc=await dbAll('phong');for(const x of loc)await dbDel('phong',x.id);}
     for(const x of cloudPhong)await dbPut('phong',x);
 
-    // ══ Logs: merge — giữ log local chưa kịp sync ══
+    // ══ Tombstone: hợp nhất danh sách log đã xoá (local ∪ cloud) ══
+    const cloudDeleted=Array.isArray(data.deletedLogs)?data.deletedLogs:[];
+    cloudDeleted.forEach(id=>deletedLogIds.add(String(id)));
+    localStorage.setItem('deleted_logs',JSON.stringify([...deletedLogIds]));
+
+    // ══ Logs: merge — giữ log local chưa kịp sync, nhưng LOẠI BỎ mọi log đã bị tombstone ══
     const localLogMap={};(await dbAll('logs')).forEach(l=>{localLogMap[l.id]=l;});
     const cloudLogMap={};cloudLogs.forEach(l=>{cloudLogMap[l.id]=l;});
     for(const id of Object.keys(cloudLogMap)){if(localLogMap[id])await dbDel('logs',id);}
-    for(const x of cloudLogs)await dbPut('logs',x);
+    for(const x of cloudLogs){if(!deletedLogIds.has(String(x.id)))await dbPut('logs',x);}
+    // Dọn sạch mọi log cục bộ còn sót nằm trong tombstone (log "hồi sinh" do tab/thiết bị khác)
+    for(const id of deletedLogIds){if(localLogMap[id]!==undefined||await dbGet('logs',id))await dbDel('logs',id);}
 
     // ══ Sessions: cloud là nguồn sự thật ══
     {const loc=await dbAll('sessions');for(const x of loc)await dbDel('sessions',x.id);}
