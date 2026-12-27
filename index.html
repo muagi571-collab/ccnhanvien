@@ -611,8 +611,19 @@ function openDB(){
 }
 const dbAll=s=>new Promise((r,j)=>{const q=db.transaction(s,'readonly').objectStore(s).getAll();q.onsuccess=e=>r(e.target.result);q.onerror=j;});
 const dbGet=(s,id)=>new Promise((r,j)=>{const q=db.transaction(s,'readonly').objectStore(s).get(id);q.onsuccess=e=>r(e.target.result);q.onerror=j;});
-const dbPut=(s,o)=>new Promise((r,j)=>{const q=db.transaction(s,'readwrite').objectStore(s).put(o);q.onsuccess=e=>r(e.target.result);q.onerror=j;});
-const dbDel=(s,id)=>new Promise((r,j)=>{const q=db.transaction(s,'readwrite').objectStore(s).delete(id);q.onsuccess=()=>r();q.onerror=j;});
+// ── Ghi local thô (không đồng bộ) ──
+const rawPut=(s,o)=>new Promise((r,j)=>{const t=db.transaction(s,'readwrite');t.objectStore(s).put(o);t.oncomplete=()=>r();t.onerror=j;});
+const rawDel=(s,id)=>new Promise((r,j)=>{const t=db.transaction(s,'readwrite');t.objectStore(s).delete(id);t.oncomplete=()=>r();t.onerror=j;});
+// ── Hàng đợi thao tác chưa gửi: chỉ gửi đúng phần máy này vừa đổi ──
+const getOutbox=()=>JSON.parse(localStorage.getItem('outbox_v2')||'[]');
+const setOutbox=a=>localStorage.setItem('outbox_v2',JSON.stringify(a));
+function queueOp(op){op.k=Date.now().toString(36)+Math.random().toString(36).slice(2);const a=getOutbox();a.push(op);setOutbox(a);}
+const dbPut=async(s,o)=>{queueOp({s,t:'put',id:String(o.id),v:o});await rawPut(s,o);};
+const dbDel=async(s,id)=>{queueOp({s,t:'del',id:String(id)});await rawDel(s,id);};
+// Chỉ sửa vài trường; ca đã bị máy khác xoá thì không tạo lại
+const dbPatch=async(s,id,v)=>{queueOp({s,t:'patch',id:String(id),v});const o=await dbGet(s,String(id));if(o)await rawPut(s,{...o,...v});};
+// Ra ca: mỗi lần vào ca chỉ sinh đúng 1 dòng lương, dù nhiều máy cùng bấm
+const dbCheckout=async(sess,log)=>{log.id='ca_'+sess.id;queueOp({s:'logs',t:'checkout',id:log.id,sess:String(sess.id),v:log});await rawPut('logs',log);};
 
 // ═══ HELPERS ═══
 const pad=n=>String(n).padStart(2,'0');
@@ -637,8 +648,6 @@ function normVN(s){return String(s||'').normalize('NFC').toLowerCase().trim();}
 let selNvIds=new Set(),selPhongId=null,allNVs=[],allPhong=[];
 let currentWeekTab='hientai',chotNvId=null,chotWeekKey=null;
 let liveTimer=null,drumTarget=null;
-// Lưu các log đã xác nhận (tích ô) — persist qua localStorage
-let confirmedLogIds=new Set(JSON.parse(localStorage.getItem('confirmed_logs')||'[]'));
 
 // ═══ CLOCK ═══
 function updateClock(){
@@ -840,7 +849,7 @@ async function doCheckIn(realtime){
   const ids=[...selNvIds];
   for(const nvId of ids){
     const nv=allNVs.find(n=>n.id===nvId);if(!nv)continue;
-    await dbPut('sessions',{id:uuid(),nvId,nvTen:nv.ten,nvMa:nv.ma||'',phongId:selPhongId,phongTen:ph.ten,date:todayStr(),inTime,inTimestamp:inTs,giaTien:nv.gia||0});
+    await dbPut('sessions',{id:uuid(),nvId,nvTen:nv.ten,nvMa:nv.ma||'',phongId:selPhongId,phongTen:ph.ten,date:(d=>`${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())}`)(new Date(inTs)),inTime,inTimestamp:inTs,giaTien:nv.gia||0});
   }
   const names=ids.map(id=>allNVs.find(n=>n.id===id)?.ten||'').filter(Boolean).join(', ');
   toast(`✅ Check in: ${names} | ${ph.ten} | ${inTime}`);
@@ -956,7 +965,7 @@ async function doCheckOut(sessId){
   const outTime=nowStr();
   const mins=calcMinsFromTs(s.inTimestamp);
   const money=calcMoney(mins,s.giaTien);
-  await dbPut('logs',{id:uuid(),nvId:s.nvId,nvTen:s.nvTen,nvMa:s.nvMa,phongId:s.phongId,phongTen:s.phongTen,date:s.date,inTime:s.inTime,outTime,minutes:mins,giaTien:s.giaTien,money,weekKey:getWeekKey(s.date),status:'active',chotAt:null,createdAt:Date.now()});
+  await dbCheckout(s,{nvId:s.nvId,nvTen:s.nvTen,nvMa:s.nvMa,phongId:s.phongId,phongTen:s.phongTen,date:s.date,inTime:s.inTime,outTime,minutes:mins,giaTien:s.giaTien,money,weekKey:getWeekKey(s.date),status:'active',chotAt:null,createdAt:Date.now()});
   await dbDel('sessions',sessId);
   toast(`✅ ${s.nvTen} | ${fmtHrs(mins)} | ${fmtMoney(money)}`);
   refreshHD(true);await autoSync();
@@ -1003,7 +1012,7 @@ async function doCheckOutSilent(s){
   const outTime=nowStr();
   const mins=calcMinsFromTs(s.inTimestamp);
   const money=calcMoney(mins,s.giaTien);
-  await dbPut('logs',{id:uuid(),nvId:s.nvId,nvTen:s.nvTen,nvMa:s.nvMa,phongId:s.phongId,phongTen:s.phongTen,date:s.date,inTime:s.inTime,outTime,minutes:mins,giaTien:s.giaTien,money,weekKey:getWeekKey(s.date),status:'active',chotAt:null,createdAt:Date.now()});
+  await dbCheckout(s,{nvId:s.nvId,nvTen:s.nvTen,nvMa:s.nvMa,phongId:s.phongId,phongTen:s.phongTen,date:s.date,inTime:s.inTime,outTime,minutes:mins,giaTien:s.giaTien,money,weekKey:getWeekKey(s.date),status:'active',chotAt:null,createdAt:Date.now()});
   await dbDel('sessions',s.id);
   return {ten:s.nvTen,money,mins};
 }
@@ -1152,8 +1161,7 @@ async function xoaToanBoTheoTab(status){
   const ten = status==='active' ? 'TOÀN BỘ dữ liệu hiện tại' : 'TOÀN BỘ lịch sử đã chốt';
   if(!confirm(`Xoá ${ten}?\n${toDelete.length} ca sẽ bị xoá vĩnh viễn.\nKHÔNG thể hoàn tác.`))return;
   if(!confirm('Xác nhận lần cuối — bạn chắc chắn muốn xoá?'))return;
-  for(const l of toDelete){await dbDel('logs',l.id);confirmedLogIds.delete(l.id);}
-  localStorage.setItem('confirmed_logs',JSON.stringify([...confirmedLogIds]));
+  for(const l of toDelete){await dbDel('logs',l.id);}
   await autoSync();
   toast('🗑️ Đã xoá '+toDelete.length+' ca');
   filterWeekKey=null;
@@ -1220,8 +1228,8 @@ function renderGroupUnchot(container, grp){
       <div class="log-body"><div class="log-room">${esc(log.phongTen)}</div><div class="log-times">${log.inTime} → ${log.outTime}</div><div class="log-hrs">${fmtHrs(log.minutes)}</div></div>
       <div class="log-money-col">${fmtMoney(log.money)}</div>
       <div class="log-confirm-wrap">
-        <input type="checkbox" class="log-confirm-cb" id="cb-${log.id}" onchange="toggleLogConfirm(this,'${log.id}')"${confirmedLogIds.has(log.id)?' checked':''}>
-        <div class="log-confirmed-label" id="cblbl-${log.id}" style="display:${confirmedLogIds.has(log.id)?'block':'none'}">✓</div>
+        <input type="checkbox" class="log-confirm-cb" id="cb-${log.id}" onchange="toggleLogConfirm(this,'${log.id}')"${log.ok?' checked':''}>
+        <div class="log-confirmed-label" id="cblbl-${log.id}" style="display:${log.ok?'block':'none'}">✓</div>
       </div>
       <div class="log-actions">
         <button class="btn-icon" onclick="openEditLog('${log.id}')"><svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z"/></svg></button>
@@ -1311,7 +1319,7 @@ async function doXacNhanChot(){
   const nv=allNVs.find(n=>n.id===chotNvId);
   if(!logs.length){toast('Không có dữ liệu');return;}
   const nowTs=Date.now();
-  for(const log of logs)await dbPut('logs',{...log,status:'chot',chotAt:nowTs});
+  for(const log of logs)await dbPatch('logs',log.id,{status:'chot',chotAt:nowTs});
   await cleanup();autoSync();closeModal('modal-chot');
   toast('✅ Đã chốt lương – '+nv?.ten);
   refreshLuong();
@@ -1323,7 +1331,7 @@ async function doShareAnh(){
   const nv=allNVs.find(n=>n.id===chotNvId);
   if(!logs.length){toast('Không có dữ liệu');return;}
   const nowTs=Date.now();
-  for(const log of logs)await dbPut('logs',{...log,status:'chot',chotAt:nowTs});
+  for(const log of logs)await dbPatch('logs',log.id,{status:'chot',chotAt:nowTs});
   await cleanup();autoSync();closeModal('modal-chot');toast('Đang tạo ảnh...',3000);
   setTimeout(async()=>{await shareAnh(nv,logs,chotWeekKey);currentWeekTab='lichsu';switchWeekTabUI();refreshLuong();},300);
 }
@@ -1600,7 +1608,7 @@ async function saveEditLog(){
   const log=await dbGet('logs',id);if(!log)return;
   const i=getTimeValue('edit-log-in'),o=getTimeValue('edit-log-out'),g=parseInt(document.getElementById('edit-log-gia').value)||0;
   const date=document.getElementById('edit-log-date').value,m=calcMinsFromStrings(i,o);
-  await dbPut('logs',{...log,date,inTime:i,outTime:o,giaTien:g,minutes:m,money:calcMoney(m,g),weekKey:getWeekKey(date)});
+  await dbPatch('logs',id,{date,inTime:i,outTime:o,giaTien:g,minutes:m,money:calcMoney(m,g),weekKey:getWeekKey(date)});
   closeModal('modal-edit-log');toast('✅ Đã cập nhật');refreshLuong();autoSync();
 }
 
@@ -1631,7 +1639,7 @@ async function saveEditRoomTime(){
   for(const s of roomSess){
     const mins=calcMinsFromStrings(s.inTime,outTime);
     const money=calcMoney(mins,s.giaTien);
-    await dbPut('logs',{id:uuid(),nvId:s.nvId,nvTen:s.nvTen,nvMa:s.nvMa,phongId:s.phongId,phongTen:s.phongTen,date:s.date,inTime:s.inTime,outTime,minutes:mins,giaTien:s.giaTien,money,weekKey:getWeekKey(s.date),status:'active',chotAt:null,createdAt:Date.now()});
+    await dbCheckout(s,{nvId:s.nvId,nvTen:s.nvTen,nvMa:s.nvMa,phongId:s.phongId,phongTen:s.phongTen,date:s.date,inTime:s.inTime,outTime,minutes:mins,giaTien:s.giaTien,money,weekKey:getWeekKey(s.date),status:'active',chotAt:null,createdAt:Date.now()});
     await dbDel('sessions',s.id);
     ket.push({ten:s.nvTen,money,mins});
   }
@@ -1665,7 +1673,7 @@ async function saveEditSessTime(){
   if(!s)return;
   const mins=calcMinsFromStrings(s.inTime,outTime);
   const money=calcMoney(mins,s.giaTien);
-  await dbPut('logs',{id:uuid(),nvId:s.nvId,nvTen:s.nvTen,nvMa:s.nvMa,phongId:s.phongId,phongTen:s.phongTen,date:s.date,inTime:s.inTime,outTime,minutes:mins,giaTien:s.giaTien,money,weekKey:getWeekKey(s.date),status:'active',chotAt:null,createdAt:Date.now()});
+  await dbCheckout(s,{nvId:s.nvId,nvTen:s.nvTen,nvMa:s.nvMa,phongId:s.phongId,phongTen:s.phongTen,date:s.date,inTime:s.inTime,outTime,minutes:mins,giaTien:s.giaTien,money,weekKey:getWeekKey(s.date),status:'active',chotAt:null,createdAt:Date.now()});
   await dbDel('sessions',sessId);
   closeModal('modal-edit-sess-time');
   showCheckoutSummary([{ten:s.nvTen,money,mins}],money);
@@ -1673,18 +1681,15 @@ async function saveEditSessTime(){
 }
 
 
-function toggleLogConfirm(cb,logId){
-  if(cb.checked)confirmedLogIds.add(logId);
-  else confirmedLogIds.delete(logId);
-  localStorage.setItem('confirmed_logs',JSON.stringify([...confirmedLogIds]));
+async function toggleLogConfirm(cb,logId){
   const lbl=document.getElementById('cblbl-'+logId);
   if(lbl)lbl.style.display=cb.checked?'block':'none';
+  await dbPatch('logs',logId,{ok:cb.checked});
+  await autoSync();
 }
 async function deleteLog(id){
   if(!confirm('Xoá ca làm này?'))return;
   await dbDel('logs',String(id));
-  confirmedLogIds.delete(id);
-  localStorage.setItem('confirmed_logs',JSON.stringify([...confirmedLogIds]));
   await autoSync();
   toast('🗑️ Đã xoá');refreshLuong();
 }
@@ -1692,8 +1697,7 @@ async function deleteAllLogsOfNV(nvId,ten){
   if(!confirm(`Xoá tất cả ca của ${ten}?\nThao tác này không thể hoàn tác.`))return;
   const allLogs=await dbAll('logs');
   const toDelete=allLogs.filter(l=>l.nvId===nvId);
-  for(const l of toDelete){await dbDel('logs',l.id);confirmedLogIds.delete(l.id);}
-  localStorage.setItem('confirmed_logs',JSON.stringify([...confirmedLogIds]));
+  for(const l of toDelete){await dbDel('logs',l.id);}
   await autoSync();
   toast('🗑️ Đã xoá '+toDelete.length+' ca của '+ten);
   refreshLuong();
@@ -1709,9 +1713,9 @@ function _buildLuongPDF(logs, tieuDe, groupByWeek, win){
   const rowNV=g=>{
     const sorted=[...g.logs].sort((a,b)=>a.date.localeCompare(b.date)||a.inTime.localeCompare(b.inTime));
     const tM=sorted.reduce((a,b)=>a+b.minutes,0),tMoney=sorted.reduce((a,b)=>a+b.money,0);
-    let r=`<tr class="nv-hdr"><td colspan="5">${g.ten}</td></tr>`;
-    sorted.forEach(l=>{r+=`<tr><td>${DAY_VN[new Date(l.date+'T00:00:00').getDay()]} ${fmtDate(l.date)}</td><td>${l.phongTen||''}</td><td>${l.inTime}→${l.outTime}</td><td>${fmtH(l.minutes)}</td><td class="m">${fmtM(l.money)}</td></tr>`;});
-    r+=`<tr class="tot"><td colspan="3">Tổng ${g.ten}</td><td>${fmtH(tM)}</td><td class="m">${fmtM(tMoney)}</td></tr>`;
+    let r=`<tr class="nv-hdr"><td colspan="5">${esc(g.ten)}</td></tr>`;
+    sorted.forEach(l=>{r+=`<tr><td>${DAY_VN[new Date(l.date+'T00:00:00').getDay()]} ${fmtDate(l.date)}</td><td>${esc(l.phongTen||'')}</td><td>${l.inTime}→${l.outTime}</td><td>${fmtH(l.minutes)}</td><td class="m">${fmtM(l.money)}</td></tr>`;});
+    r+=`<tr class="tot"><td colspan="3">Tổng ${esc(g.ten)}</td><td>${fmtH(tM)}</td><td class="m">${fmtM(tMoney)}</td></tr>`;
     return r;
   };
   let rows='';
@@ -1822,8 +1826,11 @@ function xcEnsureState(nvId){
 async function xcSaveState(){
   const arr=Object.entries(xcState).map(([nvId,s])=>({id:nvId,...s}));
   const old=await dbAll('xepca_state');
-  for(const o of old)await dbDel('xepca_state',o.id);
-  for(const a of arr)await dbPut('xepca_state',a);
+  const same=(x,y)=>x&&JSON.stringify(Object.entries(x).sort())===JSON.stringify(Object.entries(y).sort());
+  const oldMap={};old.forEach(o=>oldMap[o.id]=o);
+  const keep=new Set(arr.map(a=>a.id));
+  for(const o of old)if(!keep.has(o.id))await dbDel('xepca_state',o.id);
+  for(const a of arr)if(!same(oldMap[a.id],a))await dbPut('xepca_state',a);
   autoSync();
 }
 
@@ -2081,165 +2088,125 @@ function setSyncStatus(state){
 }
 
 // ── Supabase REST helpers ──
-async function sbGet(){
-  const r=await fetch(getSbUrl()+'/rest/v1/chamcong?id=eq.main&select=data,updated_at',{headers:sbHeaders()});
+const sbUrlMain=()=>getSbUrl()+'/rest/v1/chamcong?id=eq.main';
+async function sbGet(cols='data,updated_at'){
+  const r=await fetch(sbUrlMain()+'&select='+cols,{headers:sbHeaders(),cache:'no-store'});
   if(!r.ok)throw new Error('SB GET '+r.status);
   const rows=await r.json();
   return rows&&rows.length?rows[0]:null;
 }
-async function sbSet(data){
-  const r=await fetch(getSbUrl()+'/rest/v1/chamcong?id=eq.main',{
-    method:'PATCH',
-    headers:{...sbHeaders(),'Prefer':'return=minimal'},
-    body:JSON.stringify({data,updated_at:new Date().toISOString()})
-  });
+// Chỉ ghi khi cloud chưa bị máy khác đổi kể từ lúc đọc
+async function sbSetIfUnchanged(data,prevAt){
+  let next=new Date();
+  if(prevAt&&next.getTime()===new Date(prevAt).getTime())next=new Date(next.getTime()+1);
+  const cond=prevAt?'&updated_at=eq.'+encodeURIComponent(prevAt):'&updated_at=is.null';
+  const r=await fetch(sbUrlMain()+cond,{method:'PATCH',headers:{...sbHeaders(),'Prefer':'return=representation'},
+    body:JSON.stringify({data,updated_at:next.toISOString()})});
   if(!r.ok)throw new Error('SB SET '+r.status);
+  const rows=await r.json();
+  return rows.length?rows[0].updated_at:null;
 }
 
-// ── Push toàn bộ local lên cloud ──
-async function pushToCloud(){
-  if(!navigator.onLine)return;
-  setSyncStatus('syncing');
-  try{
-    const nvs=await dbAll('nhanvien'),phong=await dbAll('phong');
-    const logs=await dbAll('logs'),sessions=await dbAll('sessions');
-    const xcArr=await dbAll('xepca_state');
-    const toObj=arr=>arr.reduce((o,x)=>{o[String(x.id)]=x;return o;},{});
-    const ts=Date.now();
-    await sbSet({
-      nhanvien:toObj(nvs),phong:toObj(phong),
-      logs:toObj(logs),sessions:toObj(sessions),
-      xepca_state:toObj(xcArr),ts
-    });
-    lastTs=ts;
-    setSyncStatus('ok');
-    console.log('[SB] pushToCloud OK ts='+ts);
-  }catch(e){setSyncStatus('err');console.error('[SB] pushToCloud ERR',e);}
+const STORES=['nhanvien','phong','logs','sessions','xepca_state'];
+// Bỏ ký tự có thể chèn mã HTML từ dữ liệu cloud
+const clean=v=>typeof v==='string'?v.replace(/[<>"'`\\]/g,''):Array.isArray(v)?v.map(clean):v&&typeof v==='object'?Object.fromEntries(Object.entries(v).map(([k,x])=>[k,clean(x)])):v;
+
+// Áp các thao tác của máy này lên dữ liệu cloud mới nhất
+function applyOps(data,ops){
+  const d={...(data||{})};
+  STORES.forEach(s=>d[s]={...(d[s]||{})});
+  for(const op of ops){
+    const t=d[op.s];
+    if(op.t==='del')delete t[op.id];
+    else if(op.t==='patch'){if(t[op.id])t[op.id]={...t[op.id],...op.v};}
+    else if(op.t==='checkout'){if(!t[op.id]&&d.sessions[op.sess])t[op.id]=op.v;}
+    else if(op.s==='sessions'&&Object.values(t).some(x=>x.id!==op.v.id&&x.nvId===op.v.nvId&&x.phongId===op.v.phongId))continue;
+    else t[op.id]=op.v;
+  }
+  return d;
 }
 
-// ── autoSync: push sau mỗi thao tác ──
-let isSyncing=false;
-async function autoSync(){
-  if(!navigator.onLine){setSyncStatus('offline');return;}
-  if(isSyncing)return;
-  isSyncing=true;
-  setSyncStatus('syncing');
-  try{
-    const nvs=await dbAll('nhanvien'),phong=await dbAll('phong');
-    const logs=await dbAll('logs'),sessions=await dbAll('sessions');
-    const xcArr=await dbAll('xepca_state');
-    const toObj=arr=>arr.reduce((o,x)=>{o[String(x.id)]=x;return o;},{});
-    const ts=Date.now();
-    await sbSet({
-      nhanvien:toObj(nvs),phong:toObj(phong),
-      logs:toObj(logs),sessions:toObj(sessions),
-      xepca_state:toObj(xcArr),ts
-    });
-    lastTs=ts;
-    setSyncStatus('ok');
-    console.log('[SB] autoSync OK ts='+ts+' sess='+sessions.length);
-  }catch(e){setSyncStatus('err');console.error('[SB] autoSync ERR',e);}
-  finally{isSyncing=false;}
+// Thay dữ liệu local bằng bản cloud (một giao dịch, giao diện không thấy lúc trống)
+function writeLocal(d){
+  return new Promise((res,rej)=>{
+    const t=db.transaction(STORES,'readwrite');
+    STORES.forEach(s=>{const st=t.objectStore(s);st.clear();Object.values(d[s]||{}).forEach(x=>st.put(clean(x)));});
+    t.oncomplete=res;t.onerror=rej;t.onabort=rej;
+  });
 }
 
-// ── Pull từ cloud về local ──
-let lastTs=0;
+let lastAt=null,lastTs=0,chain=Promise.resolve();
 
-async function pullAndApply(force=false){
+// Gửi phần chờ + nhận phần mới. Trả true nếu dữ liệu từ máy khác làm thay đổi màn hình.
+async function syncOnce(force){
   if(!navigator.onLine){setSyncStatus('offline');return false;}
-  try{
+  if(!force&&!getOutbox().length){
+    const head=await sbGet('updated_at');
+    if(!head||head.updated_at===lastAt){setSyncStatus('ok');return false;}
+  }
+  for(let i=0;i<8;i++){
     const row=await sbGet();
-    if(!row||!row.data)return false;
-    const data=row.data;
-    const cloudTs=data.ts||0;
-    if(!force&&cloudTs<=lastTs)return false;
-
-    const toArr=obj=>obj?Object.values(obj):[];
-    const cloudNVs=toArr(data.nhanvien);
-    const cloudPhong=toArr(data.phong);
-    const cloudLogs=toArr(data.logs);
-    const cloudSessions=toArr(data.sessions);
-    const cloudXC=toArr(data.xepca_state);
-
-    // ══ BẢO VỆ: không áp cloud nếu cloud trống mà local có dữ liệu ══
-    const localNVs=await dbAll('nhanvien');
-    const localLogs=await dbAll('logs');
-    const cloudIsEmpty=cloudNVs.length===0&&cloudLogs.length===0&&cloudSessions.length===0;
-    const localHasData=localNVs.length>0||localLogs.length>0;
-    if(cloudIsEmpty&&localHasData){
-      console.warn('[SB] Cloud trống nhưng local có dữ liệu → BỎ QUA pull, push local lên');
-      await pushToCloud();
-      return false;
+    if(!row)throw new Error('Không thấy dòng dữ liệu trên Supabase');
+    const ops=getOutbox();
+    let data=applyOps(row.data,ops),at=row.updated_at;
+    const changedRemote=row.updated_at!==lastAt;
+    if(ops.length){
+      setSyncStatus('syncing');
+      data.ts=Date.now();
+      at=await sbSetIfUnchanged(data,row.updated_at);
+      if(!at){await new Promise(r=>setTimeout(r,150+Math.random()*400));continue;}
+      const sent=new Set(ops.map(o=>o.k));
+      setOutbox(getOutbox().filter(o=>!sent.has(o.k)));
     }
-
-    // ══ Cloud có ít dữ liệu hơn local đáng kể → không áp ══
-    const localSessions=await dbAll('sessions');
-    const cloudRecordCount=cloudNVs.length+cloudLogs.length+cloudSessions.length;
-    const localRecordCount=localNVs.length+localLogs.length+localSessions.length;
-    if(!force&&localRecordCount>0&&cloudRecordCount<localRecordCount*0.5){
-      console.warn('[SB] Cloud ít dữ liệu hơn local 50% → BỎ QUA pull, push local lên');
-      await pushToCloud();
-      return false;
-    }
-
-    lastTs=cloudTs;
-
-    // ══ Nhanvien + Phong: cloud thắng ══
-    {const loc=await dbAll('nhanvien');for(const x of loc)await dbDel('nhanvien',x.id);}
-    for(const x of cloudNVs)await dbPut('nhanvien',x);
-    {const loc=await dbAll('phong');for(const x of loc)await dbDel('phong',x.id);}
-    for(const x of cloudPhong)await dbPut('phong',x);
-
-    // ══ Logs: merge — giữ log local chưa kịp sync ══
-    const localLogMap={};(await dbAll('logs')).forEach(l=>{localLogMap[l.id]=l;});
-    const cloudLogMap={};cloudLogs.forEach(l=>{cloudLogMap[l.id]=l;});
-    for(const id of Object.keys(cloudLogMap)){if(localLogMap[id])await dbDel('logs',id);}
-    for(const x of cloudLogs)await dbPut('logs',x);
-
-    // ══ Sessions: cloud là nguồn sự thật ══
-    {const loc=await dbAll('sessions');for(const x of loc)await dbDel('sessions',x.id);}
-    for(const x of cloudSessions)await dbPut('sessions',x);
-
-    // ══ Xếp ca state ══
-    {const loc=await dbAll('xepca_state');for(const x of loc)await dbDel('xepca_state',x.id);}
-    for(const x of cloudXC)await dbPut('xepca_state',x);
-
-    allNVs=await dbAll('nhanvien');
-    allPhong=await dbAll('phong');
+    lastAt=at;lastTs=data.ts||0;
+    await writeLocal(applyOps(data,getOutbox()));
+    allNVs=await dbAll('nhanvien');allPhong=await dbAll('phong');
     await xcLoadState();
     setSyncStatus('ok');
-    console.log('[SB] pullAndApply OK cloudTs='+cloudTs+' sessions='+cloudSessions.length);
-    return true;
-  }catch(e){setSyncStatus('err');console.error('[SB] pullAndApply ERR',e);return false;}
+    return changedRemote;
+  }
+  throw new Error('Cloud đang bận, sẽ gửi lại');
 }
+// Xếp hàng để không có 2 lượt đồng bộ chạy chồng nhau
+function sync(force=false){
+  const p=chain.then(()=>syncOnce(force));
+  chain=p.catch(()=>{});
+  return p.catch(e=>{setSyncStatus('err');console.error('[SB]',e);return null;});
+}
+async function renderActive(){
+  const el=document.querySelector('.screen.active');if(!el)return;
+  const y=el.scrollTop,id=el.id;
+  if(id==='screen-chamcong')await refreshCC();
+  if(id==='screen-hoatdong')await refreshHD(true);
+  if(id==='screen-xepca')xcRenderAll();
+  if(id==='screen-luong')await refreshLuong();
+  if(id==='screen-danhmuc')await refreshDM();
+  el.scrollTop=y;
+  updateBadge();
+}
+async function autoSync(){if(await sync())await renderActive();}
+async function pushToCloud(){await autoSync();}
+async function pullAndApply(force=false){const r=await sync(force);return r===null?false:(force||r);}
 
-// ── Polling mỗi 3 giây ──
-let realtimeTimer=null;
+// ── Kiểm tra thay đổi mỗi 2 giây, và ngay khi mở lại app ──
+let realtimeTimer=null,polling=false;
+async function poll(){
+  if(polling||document.hidden)return;
+  polling=true;
+  try{if(await sync()){await renderActive();toast('🔄 Cập nhật',1000);}}
+  finally{polling=false;}
+}
 function startRealtime(){
   if(realtimeTimer)clearInterval(realtimeTimer);
-  realtimeTimer=setInterval(async()=>{
-    if(!navigator.onLine){setSyncStatus('offline');return;}
-    if(isSyncing)return;
-    const changed=await pullAndApply();
-    if(changed){
-      const active=document.querySelector('.screen.active')?.id;
-      if(active==='screen-chamcong')refreshCC();
-      if(active==='screen-hoatdong')refreshHD(true);
-      if(active==='screen-xepca'){xcRenderAll();}
-      if(active==='screen-luong')refreshLuong();
-      if(active==='screen-danhmuc')refreshDM();
-      updateBadge();
-      toast('🔄 Cập nhật',1000);
-    }
-  },3000);
+  realtimeTimer=setInterval(poll,2000);
 }
+document.addEventListener('visibilitychange',()=>{if(!document.hidden)poll();});
+window.addEventListener('focus',poll);
 
 async function syncToCloud(){await pushToCloud();}
 async function syncFromCloud(){
-  lastTs=0;
   const ok=await pullAndApply(true);
-  if(ok){allNVs=await dbAll('nhanvien');allPhong=await dbAll('phong');
-    await refreshCC();refreshDM();updateBadge();toast('✅ Đã tải từ cloud');}
+  if(ok){await refreshCC();refreshDM();updateBadge();toast('✅ Đã tải từ cloud');}
 }
 function loadSBConfigUI(){}
 function getSyncConfig(){return {bin:'ok'};}
@@ -2290,7 +2257,7 @@ function changeSbConfig(){
   if(!key)return;
   localStorage.setItem(SB_URL_KEY,url.trim().replace(/\/$/,''));
   localStorage.setItem(SB_KEY_KEY,key.trim());
-  lastTs=0;toast('✅ Đã lưu cấu hình Supabase');debugSync();
+  lastAt=null;toast('✅ Đã lưu cấu hình Supabase');debugSync();
 }
 
 // ═══ SERVICE WORKER ═══
@@ -2311,30 +2278,10 @@ async function init(){
   await xcLoadState();
   await refreshCC();await updateBadge();
 
-  if(navigator.onLine){
-    setSyncStatus('syncing');
-    try{
-      const row=await sbGet();
-      const cloudData=row?row.data:null;
-      const cloudNVCount=cloudData&&cloudData.nhanvien?Object.keys(cloudData.nhanvien).length:0;
-      const cloudLogCount=cloudData&&cloudData.logs?Object.keys(cloudData.logs).length:0;
-      const cloudHasData=cloudNVCount>0||cloudLogCount>0;
-      const localNVCheck=await dbAll('nhanvien');
-      const localLogCheck=await dbAll('logs');
-      const localHasData=localNVCheck.length>0||localLogCheck.length>0;
-
-      if(cloudHasData){
-        await pullAndApply(true);
-        await xcLoadState();
-      } else if(localHasData){
-        console.log('[INIT] Cloud trống, local có dữ liệu → push lên cloud');
-        await pushToCloud();
-      }
-      allNVs=await dbAll('nhanvien');allPhong=await dbAll('phong');
-      await refreshCC();await updateBadge();
-      setSyncStatus('ok');
-    }catch(e){console.error('[SYNC] Init error:',e);setSyncStatus('err');}
-  }
+  // Chuyển dấu tích cũ (lưu riêng từng máy) lên cloud, một lần
+  for(const id of JSON.parse(localStorage.getItem('confirmed_logs')||'[]'))queueOp({s:'logs',t:'patch',id:String(id),v:{ok:true}});
+  localStorage.removeItem('confirmed_logs');
+  if(await sync(true)!==null){await refreshCC();await updateBadge();}
 
   startRealtime();
   window.addEventListener('online',()=>{startRealtime();autoSync();});
